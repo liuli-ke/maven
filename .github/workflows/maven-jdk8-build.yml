@@ -178,7 +178,7 @@ jobs:
             echo "Downloading Maven from: \${MAVEN_URL}"; \\
             mkdir -p /usr/share/maven /usr/share/maven/ref; \\
             curl -fsSL -o /tmp/apache-maven.tar.gz "\${MAVEN_URL}"; \\
-            echo "${MAVEN_SHA}  /tmp/apache-maven.tar.gz" | sha512sum -c -; \\
+            echo "${MAVEN_SHA} /tmp/apache-maven.tar.gz" | sha512sum -c -; \\
             tar -xzf /tmp/apache-maven.tar.gz -C /usr/share/maven --strip-components=1; \\
             rm -f /tmp/apache-maven.tar.gz; \\
             ln -s /usr/share/maven/bin/mvn /usr/bin/mvn; \\
@@ -306,7 +306,7 @@ jobs:
             docker run --rm -v \$(pwd):/workspace -w /workspace ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }} clean package
             \`\`\`
             
-            ## 多架构镜像包使用
+          ## 多架构镜像包使用
             多架构镜像包包含了amd64和arm64两种架构的Docker镜像，可用于离线环境部署。
             
             加载镜像包：
@@ -324,7 +324,7 @@ jobs:
             
             根据你的系统架构使用相应的镜像，或者使用Docker的多架构支持自动选择。
             
-            ## 构建参数参考
+          ## 构建参数参考
             本次构建使用的参数：
           - JDK_VERSION: ${{ env.JDK_VERSION }}
           - JDK_BUILD: ${{ env.JDK_BUILD }}
