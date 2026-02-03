@@ -1,0 +1,399 @@
+name: maven-jdk8-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      jdk_version:
+        description: 'JDK版本号 (例如: 8u342)'
+        required: true
+        default: '8u342'
+        type: string
+      jdk_build:
+        description: 'JDK构建版本号 (例如: b07)'
+        required: true
+        default: 'b07'
+        type: string
+      maven_version:
+        description: 'Maven版本号 (例如: 3.6.3)'
+        required: true
+        default: '3.6.3'
+        type: string
+      maven_sha:
+        description: 'Maven SHA512校验和'
+        required: true
+        default: 'c35a1803a6e70a126e80b2b3ae33eed961f83ed74d18fcd16909b2d44d7dada3203f1ffe726c17ef8dcca2dcaa9fca676987befeadc9b9f759967a8cb77181c0'
+        type: string
+      tag_version:
+        description: 'Docker镜像标签版本'
+        required: false
+        type: string
+      image_name:
+        description: 'Docker镜像名称'
+        required: false
+        default: 'maven'
+        type: string
+
+env:
+  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
+jobs:
+  maven-jdk8-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+
+    steps:
+      - name: 检出代码仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 设置变量
+        id: set-variables
+        run: |
+          JDK_VERSION="${{ github.event.inputs.jdk_version }}"
+          JDK_BUILD="${{ github.event.inputs.jdk_build }}"
+          MAVEN_VERSION="${{ github.event.inputs.maven_version }}"
+          MAVEN_SHA="${{ github.event.inputs.maven_sha }}"
+          TAG_VERSION="${{ github.event.inputs.tag_version }}"
+          IMAGE_NAME="${{ github.event.inputs.image_name }}"
+          
+          # 从JDK版本号中提取大版本号
+          JDK_MAJOR_VERSION=$(echo "$JDK_VERSION" | grep -o '^[0-9]*')
+          
+          if [ -z "$TAG_VERSION" ]; then
+            TAG_VERSION="v${MAVEN_VERSION}-jdk${JDK_MAJOR_VERSION}"
+          fi
+          
+          if [ -z "$IMAGE_NAME" ]; then
+            IMAGE_NAME="maven"
+          fi
+          
+          echo "JDK_VERSION=${JDK_VERSION}" >> $GITHUB_OUTPUT
+          echo "JDK_BUILD=${JDK_BUILD}" >> $GITHUB_OUTPUT
+          echo "MAVEN_VERSION=${MAVEN_VERSION}" >> $GITHUB_OUTPUT
+          echo "MAVEN_SHA=${MAVEN_SHA}" >> $GITHUB_OUTPUT
+          echo "TAG_VERSION=${TAG_VERSION}" >> $GITHUB_OUTPUT
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> $GITHUB_OUTPUT
+          echo "JDK_MAJOR_VERSION=${JDK_MAJOR_VERSION}" >> $GITHUB_OUTPUT
+          
+          echo "JDK_VERSION=${JDK_VERSION}" >> $GITHUB_ENV
+          echo "JDK_BUILD=${JDK_BUILD}" >> $GITHUB_ENV
+          echo "MAVEN_VERSION=${MAVEN_VERSION}" >> $GITHUB_ENV
+          echo "MAVEN_SHA=${MAVEN_SHA}" >> $GITHUB_ENV
+          echo "TAG_VERSION=${TAG_VERSION}" >> $GITHUB_ENV
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> $GITHUB_ENV
+          echo "JDK_MAJOR_VERSION=${JDK_MAJOR_VERSION}" >> $GITHUB_ENV
+          
+          echo "JDK版本: ${JDK_VERSION}"
+          echo "JDK构建版本: ${JDK_BUILD}"
+          echo "JDK主版本: ${JDK_MAJOR_VERSION}"
+          echo "Maven版本: ${MAVEN_VERSION}"
+          echo "镜像名称: ${IMAGE_NAME}"
+          echo "镜像标签: ${TAG_VERSION}"
+
+      - name: 验证必需文件
+        id: verify-files
+        run: |
+          echo "验证项目根目录中的必需文件..."
+          
+          if [ -f "mvn-entrypoint.sh" ]; then
+            chmod +x mvn-entrypoint.sh
+            echo "✓ mvn-entrypoint.sh 存在"
+          else
+            echo "❌ 错误: mvn-entrypoint.sh 不存在"
+            exit 1
+          fi
+          
+          if [ -f "settings-docker.xml" ]; then
+            echo "✓ settings-docker.xml 存在"
+          else
+            echo "❌ 错误: settings-docker.xml 不存在"
+            exit 1
+          fi
+          
+          echo "所有必需文件验证通过"
+
+      - name: 设置Docker Buildx
+        id: setup-buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录到Docker Hub
+        id: docker-login
+        run: |
+          echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+
+      - name: 创建动态Dockerfile
+        id: create-dockerfile
+        run: |
+          JDK_VERSION="${{ env.JDK_VERSION }}"
+          JDK_BUILD="${{ env.JDK_BUILD }}"
+          MAVEN_VERSION="${{ env.MAVEN_VERSION }}"
+          MAVEN_SHA="${{ env.MAVEN_SHA }}"
+          
+          echo "在项目根目录创建动态Dockerfile..."
+          
+          cat > Dockerfile << EOF
+          # 第一阶段：基础构建
+          FROM frolvlad/alpine-glibc:alpine-3.22_glibc-2.42 AS builder
+          
+          ENV JAVA_HOME=/usr/local/openjdk-8 \\
+            PATH=/usr/local/openjdk-8/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\
+            LANG=C.UTF-8 \\
+            JAVA_VERSION=${JDK_VERSION} \\
+            MAVEN_HOME=/usr/share/maven \\
+            MAVEN_CONFIG=/root/.m2 \\
+            USER_HOME_DIR=/root
+          
+          RUN set -eux; \\
+            apk update && apk add --no-cache bash ca-certificates curl wget git mercurial openssh-client subversion procps bzip2 unzip xz tar fontconfig freetype ttf-dejavu gnupg libgcc libstdc++ ; \\
+            rm -rf /var/cache/apk/*; \\
+            \\
+            ARCH=\$(uname -m); \\
+            case "\${ARCH}" in \\
+              x86_64) \\
+                JDK_URL="https://github.com/AdoptOpenJDK/openjdk8-upstream-binaries/releases/download/jdk${JDK_VERSION}-${JDK_BUILD}/OpenJDK8U-jdk_x64_linux_${JDK_VERSION}${JDK_BUILD}.tar.gz"; \\
+                ;; \\
+              aarch64) \\
+                JDK_URL="https://github.com/AdoptOpenJDK/openjdk8-upstream-binaries/releases/download/jdk${JDK_VERSION}-${JDK_BUILD}/OpenJDK8U-jdk_aarch64_linux_${JDK_VERSION}${JDK_BUILD}.tar.gz"; \\
+                ;; \\
+              *) \\
+                echo "Unsupported architecture: \${ARCH}"; \\
+                exit 1; \\
+                ;; \\
+            esac; \\
+            \\
+            echo "Downloading JDK from: \${JDK_URL}"; \\
+            wget --progress=dot:giga -O /tmp/openjdk.tgz "\${JDK_URL}"; \\
+            mkdir -p "\${JAVA_HOME}"; \\
+            tar --extract --file /tmp/openjdk.tgz --directory "\${JAVA_HOME}" --strip-components 1 --no-same-owner; \\
+            rm /tmp/openjdk.tgz; \\
+            \\
+            "\${JAVA_HOME}/bin/javac" -version; \\
+            "\${JAVA_HOME}/bin/java" -version; \\
+            \\
+            MAVEN_URL="https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \\
+            echo "Downloading Maven from: \${MAVEN_URL}"; \\
+            mkdir -p /usr/share/maven /usr/share/maven/ref; \\
+            curl -fsSL -o /tmp/apache-maven.tar.gz "\${MAVEN_URL}"; \\
+            echo "${MAVEN_SHA}  /tmp/apache-maven.tar.gz" | sha512sum -c -; \\
+            tar -xzf /tmp/apache-maven.tar.gz -C /usr/share/maven --strip-components=1; \\
+            rm -f /tmp/apache-maven.tar.gz; \\
+            ln -s /usr/share/maven/bin/mvn /usr/bin/mvn; \\
+            \\
+            mvn --version
+          
+          # 第二阶段：构建镜像
+          FROM frolvlad/alpine-glibc:alpine-3.22_glibc-2.42
+          
+          LABEL name="Maven" maintainer="liulike" version="${MAVEN_VERSION}" description="基于frolvlad/alpine-glibc:alpine-3.22_glibc-2.42构建的apache-maven-${MAVEN_VERSION}镜像"
+          
+          ENV JAVA_HOME=/usr/local/openjdk-8 \\
+            PATH=/usr/local/openjdk-8/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\
+            LANG=C.UTF-8 \\
+            JAVA_VERSION=${JDK_VERSION} \\
+            MAVEN_HOME=/usr/share/maven \\
+            MAVEN_CONFIG=/root/.m2 \\
+            USER_HOME_DIR=/root
+          
+          RUN set -eux; \\
+            apk update && apk add --no-cache bash ca-certificates curl wget git openssh-client procps bzip2 unzip xz tar fontconfig freetype ttf-dejavu libgcc libstdc++ ; \\
+            rm -rf /var/cache/apk/*
+          
+          COPY --from=builder /usr/local/openjdk-8 /usr/local/openjdk-8
+          COPY --from=builder /usr/share/maven /usr/share/maven
+          COPY --from=builder /usr/bin/mvn /usr/bin/mvn
+          
+          COPY --chmod=755 mvn-entrypoint.sh /usr/local/bin/mvn-entrypoint.sh
+          COPY settings-docker.xml /usr/share/maven/ref/settings-docker.xml
+          
+          # 设置入口点
+          ENTRYPOINT ["/usr/local/bin/mvn-entrypoint.sh"]
+          CMD ["mvn"]
+          EOF
+            
+          echo "动态Dockerfile创建完成"
+          echo "Dockerfile内容预览:"
+          cat Dockerfile
+
+      - name: 构建并推送Docker镜像
+        id: build-push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 下载并打包多架构镜像
+        id: pull-and-package
+        run: |
+          IMAGE_NAME="${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}"
+          PACKAGE_NAME="maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images"
+          
+          echo "下载多架构镜像..."
+          
+          echo "下载amd64架构镜像..."
+          docker pull --platform linux/amd64 ${IMAGE_NAME}
+          docker tag ${IMAGE_NAME} "${IMAGE_NAME}-amd64"
+          
+          echo "下载arm64架构镜像..."
+          docker pull --platform linux/arm64 ${IMAGE_NAME}
+          docker tag ${IMAGE_NAME} "${IMAGE_NAME}-arm64"
+          
+          echo "打包多架构镜像..."
+          docker save "${IMAGE_NAME}-amd64" "${IMAGE_NAME}-arm64" | gzip > "${PACKAGE_NAME}.tar.gz"
+          
+          md5sum "${PACKAGE_NAME}.tar.gz" > "${PACKAGE_NAME}.tar.gz.md5"
+          
+          sha256sum "${PACKAGE_NAME}.tar.gz" > "${PACKAGE_NAME}.tar.gz.sha256"
+          
+          echo "多架构镜像打包完成"
+          echo "文件大小: $(du -h ${PACKAGE_NAME}.tar.gz | cut -f1)"
+
+      - name: 创建发布目录并准备文件
+        id: prepare-release
+        run: |
+          PACKAGE_NAME="maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images"
+          
+          mkdir -p release
+          
+          mv "${PACKAGE_NAME}.tar.gz" "release/"
+          mv "${PACKAGE_NAME}.tar.gz.md5" "release/"
+          mv "${PACKAGE_NAME}.tar.gz.sha256" "release/"
+          
+          cp Dockerfile "release/"
+          
+          cat > "release/CHANGELOG.md" << EOF
+          # Maven+JDK8 Docker镜像 ${{ env.TAG_VERSION }}
+          
+          ## 构建信息
+          - JDK版本: ${{ env.JDK_VERSION }}
+          - JDK构建版本: ${{ env.JDK_BUILD }}
+          - Maven版本: ${{ env.MAVEN_VERSION }}
+          - 镜像标签: ${{ env.TAG_VERSION }}
+          - 构建时间: $(date -u)
+          - 基础镜像: frolvlad/alpine-glibc:alpine-3.22_glibc-2.42
+          - 镜像仓库: ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}
+          
+          ## 包含文件
+            1. ${PACKAGE_NAME}.tar.gz - 多架构Docker镜像包 (包含amd64和arm64)
+            2. ${PACKAGE_NAME}.tar.gz.md5 - MD5校验和
+            3. ${PACKAGE_NAME}.tar.gz.sha256 - SHA256校验和
+            4. Dockerfile - 构建脚本
+          
+          ## 镜像特性
+          - 基于Alpine Linux，镜像体积小
+          - 支持多架构：amd64和arm64
+          - 包含OpenJDK 8和Maven
+          - 预配置阿里云Maven镜像加速下载
+          - 包含Git、SVN等常用开发工具
+          
+          ## Docker镜像使用
+            
+            直接使用Docker Hub镜像：
+            \`\`\`bash
+            docker pull ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}
+            
+            # 运行Maven命令
+            docker run --rm -v \$(pwd):/workspace -w /workspace ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }} clean compile
+            docker run --rm -v \$(pwd):/workspace -w /workspace ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }} clean package
+            \`\`\`
+            
+            ## 多架构镜像包使用
+            多架构镜像包包含了amd64和arm64两种架构的Docker镜像，可用于离线环境部署。
+            
+            加载镜像包：
+            \`\`\`bash
+            # 解压并加载所有镜像
+            gunzip -c ${PACKAGE_NAME}.tar.gz | docker load
+            
+            # 或者使用以下命令
+            docker load < ${PACKAGE_NAME}.tar.gz
+            \`\`\`
+            
+            加载后将得到以下两个镜像：
+          - ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}-amd64
+          - ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}-arm64
+            
+            根据你的系统架构使用相应的镜像，或者使用Docker的多架构支持自动选择。
+            
+            ## 构建参数参考
+            本次构建使用的参数：
+          - JDK_VERSION: ${{ env.JDK_VERSION }}
+          - JDK_BUILD: ${{ env.JDK_BUILD }}
+          - MAVEN_VERSION: ${{ env.MAVEN_VERSION }}
+          - MAVEN_SHA: ${{ env.MAVEN_SHA }}
+      
+          EOF
+        
+          echo "发布文件准备完成"
+
+      - name: 创建Git标签和Release
+        id: create-release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ env.TAG_VERSION }}
+          name: Maven+JDK8 ${{ env.TAG_VERSION }}
+          body_path: release/CHANGELOG.md
+          draft: false
+          prerelease: false
+          files: |
+            release/maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz
+            release/maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz.md5
+            release/maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz.sha256
+            release/Dockerfile
+          generate_release_notes: false
+
+      - name: 清理临时文件
+        id: cleanup
+        run: |
+          echo "清理临时文件..."
+          rm -f Dockerfile
+          echo "临时文件清理完成"
+
+      - name: 显示构建信息
+        id: show-info
+        run: |
+          echo "========================================="
+          echo "Maven+JDK8 多架构镜像构建和发布完成!"
+          echo "========================================="
+          echo ""
+          echo "Docker镜像信息:"
+          echo "  - ${{ env.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ env.TAG_VERSION }}"
+          echo ""
+          echo "GitHub Release:"
+          echo "  - 标签: ${{ env.TAG_VERSION }}"
+          echo "  - 名称: Maven+JDK8 ${{ env.TAG_VERSION }}"
+          echo ""
+          echo "构建产物:"
+          echo "  - maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz"
+          echo "  - maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz.md5"
+          echo "  - maven-jdk8-${{ env.TAG_VERSION }}-multi_arch-images.tar.gz.sha256"
+          echo "  - Dockerfile"
+          echo ""
+          echo "构建参数:"
+          echo "  - JDK版本: ${{ env.JDK_VERSION }}"
+          echo "  - JDK构建版本: ${{ env.JDK_BUILD }}"
+          echo "  - Maven版本: ${{ env.MAVEN_VERSION }}"
+          echo "  - 镜像名称: ${{ env.IMAGE_NAME }}"
+          echo ""
+          echo "========================================="
+
+      - name: 登出Docker Hub (成功)
+        if: success()
+        run: |
+          echo "构建成功，登出Docker Hub..."
+          docker logout
+
+      - name: 登出Docker Hub (失败)
+        if: failure()
+        run: |
+          echo "构建失败，登出Docker Hub..."
+          docker logout
