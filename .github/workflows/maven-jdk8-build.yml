@@ -191,11 +191,11 @@ jobs:
           LABEL name="Maven" maintainer="liulike" version="${MAVEN_VERSION}" description="基于frolvlad/alpine-glibc:alpine-3.22_glibc-2.42构建的apache-maven-${MAVEN_VERSION}镜像"
           
           ENV JAVA_HOME=/usr/local/openjdk-8 \\
-            PATH=/usr/local/openjdk-8/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\
             LANG=C.UTF-8 \\
             JAVA_VERSION=${JDK_VERSION} \\
             MAVEN_HOME=/usr/share/maven \\
             MAVEN_CONFIG=/root/.m2 \\
+            PATH=/usr/local/openjdk-8/bin:/usr/share/maven/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \\
             USER_HOME_DIR=/root
           
           RUN set -eux; \\
@@ -204,7 +204,6 @@ jobs:
           
           COPY --from=builder /usr/local/openjdk-8 /usr/local/openjdk-8
           COPY --from=builder /usr/share/maven /usr/share/maven
-          COPY --from=builder /usr/bin/mvn /usr/bin/mvn
           
           COPY --chmod=755 mvn-entrypoint.sh /usr/local/bin/mvn-entrypoint.sh
           COPY settings-docker.xml /usr/share/maven/ref/settings-docker.xml
